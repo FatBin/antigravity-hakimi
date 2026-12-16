@@ -523,6 +523,7 @@ function createHakimiUpdater(defaultOptions = {}) {
   }
 
   async function checkAndStageUpgrade(runOptions = {}) {
+    if (process.platform === "darwin" && process.arch === "x64") return {ok:false,error:"Intel build requires manual updates"};
     if (inFlightCheck) return inFlightCheck;
     const opts = getOpts(runOptions);
 
@@ -863,6 +864,7 @@ function createHakimiUpdater(defaultOptions = {}) {
   }
 
   function startAutoSchedule(opts = {}) {
+    if (process.platform === "darwin" && process.arch === "x64") return;
     if (periodicTimer || initialTimer) return;
     const initDelay = Number.isFinite(opts.initialDelayMs) ? opts.initialDelayMs : INITIAL_CHECK_DELAY_MS;
     const intervalMs = Number.isFinite(opts.checkIntervalMs) ? opts.checkIntervalMs : CHECK_INTERVAL_MS;
