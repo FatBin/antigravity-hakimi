@@ -400,11 +400,16 @@ LS_SIGN_ID="$(codesign -dv "$SRC_LS" 2>&1 | sed -n 's/^Identifier=//p' | head -n
 </dict></plist>
 PLIST
 
-echo "==> [1/3] 写入地区 / Free-tier 解锁补丁 (authclient.ValidateAndOnboardAccount)"
-node "$SCRIPT_DIR/scripts/region-unlock.js" --apply "$STAGE_LS"
-if [[ -f "$SCRIPT_DIR/payload/dist/hakimi-ssd-mitigation.js" ]]; then
-  echo "==> [1.5/3] 写入官方 SSD 写入缓解补丁 (临时 best-effort，官方修复后可整体移除)"
-  node "$SCRIPT_DIR/payload/dist/hakimi-ssd-mitigation.js" --apply "$STAGE_LS" || echo "    [警告] SSD 写入缓解补丁跳过（不影响构建）"
+if [[ "$(uname -m)" == x86_64 ]]; then
+  file "$STAGE_LS" | grep -q x86_64 || exit 1
+  echo "Intel: retaining original language server"
+else
+  echo "==> [1/3] 写入地区 / Free-tier 解锁补丁 (authclient.ValidateAndOnboardAccount)"
+  node "$SCRIPT_DIR/scripts/region-unlock.js" --apply "$STAGE_LS"
+  if [[ -f "$SCRIPT_DIR/payload/dist/hakimi-ssd-mitigation.js" ]]; then
+    echo "==> [1.5/3] 写入官方 SSD 写入缓解补丁 (临时 best-effort，官方修复后可整体移除)"
+    node "$SCRIPT_DIR/payload/dist/hakimi-ssd-mitigation.js" --apply "$STAGE_LS" || echo "    [警告] SSD 写入缓解补丁跳过（不影响构建）"
+  fi
 fi
 
 echo "==> [2/3] 重新打包 app.asar (Context Meter + 客户端汉化)"
@@ -457,27 +462,9 @@ ASAR_HASH="$(node "$SCRIPT_DIR/scripts/pack-hakimi-asar.js" "${PACK_ARGS[@]}")"
 echo "  ElectronAsarIntegrity Resources/app.asar SHA256: $ASAR_HASH"
 
 echo "==> [3/3] 更新 Info.plist ASAR 完整性摘要并重签名"
-python3 - "$STAGE/Contents/Info.plist" "$ASAR_HASH" "$USING_CUSTOM_ICON" <<'PY'
-import plistlib, sys
-
-plist_path, new_hash, using_custom_icon = sys.argv[1], sys.argv[2].strip(), sys.argv[3]
-if len(new_hash) != 64:
-    sys.exit(f"非法 ASAR 摘要长度: {new_hash}")
-
-with open(plist_path, 'rb') as f:
-    plist = plistlib.load(f)
-
-integrity = plist.setdefault('ElectronAsarIntegrity', {})
-app_entry = integrity.setdefault('Resources/app.asar', {'algorithm': 'SHA256'})
-app_entry['algorithm'] = 'SHA256'
-app_entry['hash'] = new_hash
-
-if using_custom_icon == '1':
-    plist.pop('CFBundleIconName', None)
-
-with open(plist_path, 'wb') as f:
-    plistlib.dump(plist, f, sort_keys=False)
-PY
+[[ "$ASAR_HASH" =~ ^[0-9a-f]{64}$ ]] || exit 1
+/usr/libexec/PlistBuddy -c "Set :ElectronAsarIntegrity:Resources/app.asar:hash $ASAR_HASH" "$STAGE/Contents/Info.plist"
+if [[ "$USING_CUSTOM_ICON" == 1 ]]; then /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$STAGE/Contents/Info.plist" || true; fi
 
 # 写入构建回执（Contents/Resources/hakimi-build-meta.json），供应用内自更新识别当前版本与 commit
 HAKIMI_PKG_VERSION="$(node -e 'const fs=require("fs"); try{process.stdout.write(String(JSON.parse(fs.readFileSync(process.argv[1],"utf8")).version||""));}catch{}' "$SCRIPT_DIR/package.json")"
@@ -550,11 +537,11 @@ sign_stage_bundle() {
   local id="$1"
   local is_adhoc="$2"
   if [[ "$is_adhoc" == "0" ]]; then
-    codesign --force --sign "$id" --identifier "$LS_SIGN_ID" --timestamp=none --options runtime --entitlements "$ENT_LS" "$STAGE_LS" || return 1
+    [[ "$(uname -m)" == x86_64 ]] || codesign --force --sign "$id" --identifier "$LS_SIGN_ID" --timestamp=none --options runtime --entitlements "$ENT_LS" "$STAGE_LS" || return 1
     # 外层不能加 --options runtime，否则 Library Validation 会拒绝 Google 原签的 Electron Framework
     codesign --force --sign "$id" --timestamp=none --entitlements "$ENT_APP" "$STAGE" || return 1
   else
-    codesign --force --sign - --identifier "$LS_SIGN_ID" --options runtime --entitlements "$ENT_LS" "$STAGE_LS" || return 1
+    [[ "$(uname -m)" == x86_64 ]] || codesign --force --sign - --identifier "$LS_SIGN_ID" --options runtime --entitlements "$ENT_LS" "$STAGE_LS" || return 1
     # 外层不能加 --options runtime，否则 Library Validation 会拒绝 Google 原签的 Electron Framework
     codesign --force --sign - --entitlements "$ENT_APP" "$STAGE" || return 1
   fi
@@ -609,7 +596,6 @@ fi
 
 echo "==> 安装独立应用: $APP"
 mv "$STAGE" "$APP"
-xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
 touch "$APP" 2>/dev/null || true
 LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 if [[ -x "$LSREGISTER" ]]; then
